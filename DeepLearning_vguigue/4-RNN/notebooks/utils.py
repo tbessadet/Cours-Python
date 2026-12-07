@@ -9,9 +9,9 @@ class RNN(nn.Module):
     # [[STUDENT]] Implémenter comme décrit dans la question 1
     def __init__(self, inputdim,latentdim):
         super(RNN,self).__init__()
-        self.inputdim,self.latentdim= inputdim,latentdim
-        self.encoder = nn.Linear(inputdim,latentdim)
-        self.latent = nn.Linear(latentdim,latentdim)
+        self.inputdim, self.latentdim= inputdim, latentdim
+        self.encoder = nn.Linear(inputdim,latentdim).to(device)
+        self.latent = nn.Linear(latentdim,latentdim).to(device)
     def forward(self,x,h=None):
         """ x: length x batch x dim """
         hseq = []
