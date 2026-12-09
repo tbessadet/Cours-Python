@@ -20,6 +20,48 @@ from tqdm.auto import tqdm
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+# ### MODIFIER CLAUDE ### checkpoints : sauvegarde des meilleurs poids (.pt local + artefact MLflow) et rechargement
+CKPT_DIR = pathlib.Path("data/checkpoints")
+
+def _etat(model):
+    '''nn.Module -> state_dict ; modèle maison (pas un nn.Module, ex. CNN_scratch) -> liste de ses tenseurs de paramètres'''
+    if isinstance(model, nn.Module):
+        return {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    return [p.detach().cpu() for p in model.parameters()]
+
+def _charger_etat(model, etat):
+    if isinstance(model, nn.Module):
+        model.load_state_dict(etat)
+    else:
+        with torch.no_grad():
+            for p, e in zip(model.parameters(), etat):
+                p.copy_(e)
+    model.eval()
+
+def _chemin_ckpt(ckpt):
+    '''Chemin local du checkpoint ; à défaut, le télécharge depuis MLflow (dernier run FINISHED taggé ckpt=<nom>). None s'il n'existe nulle part.'''
+    chemin = CKPT_DIR / f"{ckpt}.pt"
+    if chemin.exists():
+        return chemin
+    try:
+        runs = mlflow.search_runs(filter_string=f"tags.ckpt = '{ckpt}' and attributes.status = 'FINISHED'",
+                                  order_by=["start_time DESC"], max_results=1)
+        if len(runs):
+            return pathlib.Path(mlflow.artifacts.download_artifacts(run_id=runs.loc[0, "run_id"], artifact_path=f"{ckpt}.pt",
+                                                                    dst_path=str(CKPT_DIR / "_depuis_mlflow")))
+    except Exception:
+        pass
+    return None
+
+def charger_checkpoint(model, ckpt):
+    '''Charge les poids du checkpoint `ckpt` dans `model`. Renvoie le dict sauvegardé (perf_fit, temps, + ckpt_extra : mean, std...) ou None s'il n'existe pas.'''
+    chemin = _chemin_ckpt(ckpt)
+    if chemin is None:
+        return None
+    sauve = torch.load(chemin, map_location="cpu", weights_only=False)
+    _charger_etat(model, sauve["etat"])
+    return sauve
+
 def probas(model, x):
     model.eval()
     with torch.no_grad():
@@ -147,12 +189,19 @@ def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, pati
     print(f"Stop apres {len(perf_fit)} epochs : val_loss={min_loss:.4f}")
     return perf_fit
 
-def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes_data, strategie="", impl="", fit=fit_torch, evaluer=evaluer_torch, probabilites=probas_torch, archi=None, cellule=None, **params):
+def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes_data, strategie="", impl="", fit=fit_torch, evaluer=evaluer_torch, probabilites=probas_torch, archi=None, cellule=None, ckpt=None, ckpt_extra=None, **params):  # ### MODIFIER CLAUDE ### ajout de ckpt et ckpt_extra
     print(f"=== {name} ===")
     torch.manual_seed(42)
     n_params = sum(p.numel() for p in model.parameters())
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Paramètres : {n_params:,} (entraînables : {n_train:,})")
+
+    # ### MODIFIER CLAUDE ### checkpoint existant : on recharge, pas d'entraînement ni de nouveau run
+    if ckpt is not None:
+        sauve = charger_checkpoint(model, ckpt)
+        if sauve is not None:
+            print(f"Checkpoint '{ckpt}' rechargé : pas d'entraînement")
+            return sauve["perf_fit"], sauve["temps"]
 
     defauts_torch = {k: v.default for k, v in inspect.signature(fit).parameters.items()
                  if v.default is not inspect.Parameter.empty}
@@ -209,6 +258,15 @@ def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes
 
         # --- Artefacts : matrice de confusion et stats par classe
         log_confusion_probas(proba, y_np, classes_data)
+
+        # ### MODIFIER CLAUDE ### checkpoint : meilleurs poids (déjà restaurés par fit) + perf + infos utiles (ex. mean/std de normalisation)
+        if ckpt is not None:
+            CKPT_DIR.mkdir(parents=True, exist_ok=True)
+            chemin = CKPT_DIR / f"{ckpt}.pt"
+            torch.save({"etat": _etat(model), "perf_fit": [[float(v) for v in l] for l in perf_fit], "temps": float(temps),
+                        **(ckpt_extra or {})}, chemin)
+            mlflow.set_tag("ckpt", ckpt)
+            mlflow.log_artifact(str(chemin))
     
     return perf_fit, temps
 
