@@ -1,1 +1,0 @@
-<CNN.Modele object at 0x0000029D3E7EAB70>

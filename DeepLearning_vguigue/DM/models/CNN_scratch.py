@@ -206,16 +206,18 @@ class Modele:
             x = c.forward(x)
         return x
 
+    # ## Ajout claude ## début : evaluate : loss/accuracy accumulées sur le GPU, un seul .item() (pas un par batch)
     def evaluate(self, x, y):
         self.eval()     # Desactiver toutes les couches de training (DropOut ...)
-        total_loss, correct = 0., 0
+        total_loss, correct = torch.zeros((), device=x.device), torch.zeros((), device=x.device)
         with torch.no_grad():
             for i in range(0, len(x), self.batch_size):
                 xb, yb = x[i:i+self.batch_size], y[i:i+self.batch_size]
                 yhat = self.forward(xb)
-                total_loss += -torch.log_softmax(yhat, dim=1)[torch.arange(len(yb), device=yhat.device), yb].sum().item()
-                correct += (torch.argmax(yhat, dim=1) == yb).sum().item()
-        return total_loss / len(x), correct / len(x)    # loss, accuracy
+                total_loss += -torch.log_softmax(yhat, dim=1)[torch.arange(len(yb), device=yhat.device), yb].sum()
+                correct += (torch.argmax(yhat, dim=1) == yb).sum()
+        return total_loss.item() / len(x), correct.item() / len(x)    # loss, accuracy
+    # ## Ajout claude ## fin
 
     def augmenter(self, x):
         '''Parmi les 8 symétries du carré (4 rotations de 90° x retournement), tirée au hasard pour chaque image du batch. x : (N, C, H, W) avec H = W'''
@@ -232,7 +234,9 @@ class Modele:
         self.best_params = None
         wait = 0
 
-        loader = DataLoader(TensorDataset(x, y), batch_size=self.batch_size, shuffle=True, drop_last=True)
+        # ## Ajout claude ## début : remplace DataLoader (copies CPU->GPU et collate par batch) par un tirage de permutation sur le GPU
+        n_utilise = len(x) - len(x) % self.batch_size     # drop_last
+        # ## Ajout claude ## fin
 
         vitesse = [torch.zeros_like(param) for param in self.parameters()]     # momentum : une vitesse par paramètre
 
@@ -241,10 +245,13 @@ class Modele:
             self.train()    # activer toutes les couches permettant d'encadrer l'entrainement (DropOut ...)
             lr_epoch = self.lr * self.lr_decay ** epoch
 
-            batch_loss = []
-            batch_accuracy = []
+            # ## Ajout claude ## début : loss et accuracy accumulées sur le GPU, un seul .item() par epoch
+            somme_loss, correct = torch.zeros((), device=x.device), torch.zeros((), device=x.device)
+            perm = torch.randperm(len(x), device=x.device)
 
-            for xb, yb in tqdm(loader, desc="Batchs", leave=False):
+            for i in range(0, n_utilise, self.batch_size):
+                idx = perm[i:i + self.batch_size]
+                xb, yb = x[idx], y[idx]
                 if self.augment:
                     xb = self.augmenter(xb)
                 yhat = self.forward(xb)
@@ -261,8 +268,11 @@ class Modele:
                         v.mul_(self.momentum).add_(param.grad)
                         param -= lr_epoch * v       # back propagation du gradient (in place fonctionne dans la boucle)
 
-                batch_loss.append(loss.item())
-                batch_accuracy.append((torch.argmax(yhat, dim=1) == yb).float().mean().item())
+                somme_loss += loss.detach() * len(idx)
+                correct += (torch.argmax(yhat, dim=1) == yb).sum()
+            batch_loss = [somme_loss.item() / n_utilise]
+            batch_accuracy = [correct.item() / n_utilise]
+            # ## Ajout claude ## fin
 
             val_loss, val_accuracy = self.evaluate(x_val, y_val)
             self.perf_fit.append([np.mean(batch_loss), np.mean(batch_accuracy), val_loss, val_accuracy])
@@ -392,13 +402,15 @@ def carte_guided_gradcam(model, img, label):
 # Declaration architecture modele, fonction entrainement et evaluation
 # ---------------------------------------------------------------------------
 
-def CNN_scratch(input_shape=(3, 64, 64), EPOCH=60, lr=0.1, batch_size=128, patience=10, eps=1e-4, **kwargs):
+# ## Ajout claude ## début : dropout paramétrable (recherche d'hyperparamètres)
+def CNN_scratch(input_shape=(3, 64, 64), EPOCH=60, lr=0.1, batch_size=128, patience=10, eps=1e-4, dropout=0.6, **kwargs):
+# ## Ajout claude ## fin
     mp, r = Pool(2, 2, 'max'), ReLu()     # sans état : réutilisables                           # (B, C, H, W) = (B, 3, 64, 64)
     features = [Conv(input_shape[0], 16, 3, padding='same'), r, Conv(16, 32, 3, padding='same'), r, mp,                             # (B, 32, 32, 32)
                 Conv(32, 64, 3, padding='same'), r, Conv(64, 64, 3, padding='same'), r, mp,     # (B, 64, 16, 16)
                 Conv(64, 128, 3, padding='same'), r, Conv(128, 128, 3, padding='same'), r, mp,  # (B, 128, 8, 8)
                 Conv(128, 256, 3, padding='same'), r, mp,                                       # (B, 256, 4, 4)
-                DropOut(p=0.6)]
+                DropOut(p=dropout)]  # ## Ajout claude ## p=0.6 -> p=dropout
     classifier = [Flatten(), Dense(n_out=128), r, Dense(n_out=10)]              # 4096 -> 128 -> 10
     return Modele(features, classifier, input_shape=input_shape, EPOCH=EPOCH, lr=lr, batch_size=batch_size, patience=patience, eps=eps, **kwargs)
 
@@ -410,4 +422,4 @@ def fit_scratch(model, x, y, x_val, y_val, **_):      # **_ : ignore les hyperpa
     return model.perf_fit
 
 def evaluer_scratch(model, x, y):
-    return model.evaluate(x, y)                      # (loss, accuracy)
+    return model.evaluate(x, y)                      # (loss, accuracy)

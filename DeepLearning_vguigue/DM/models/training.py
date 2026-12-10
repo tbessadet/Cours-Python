@@ -20,7 +20,11 @@ from tqdm.auto import tqdm
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# ### MODIFIER CLAUDE ### checkpoints : sauvegarde des meilleurs poids (.pt local + artefact MLflow) et rechargement
+# ## Ajout claude ## début : cudnn choisit les convolutions les plus rapides pour les tailles fixes du notebook
+torch.backends.cudnn.benchmark = True
+# ## Ajout claude ## fin
+
+# ## Ajout claude ## début : checkpoints (sauvegarde des meilleurs poids en .pt local + artefact MLflow, et rechargement)
 CKPT_DIR = pathlib.Path("data/checkpoints")
 
 def _etat(model):
@@ -61,6 +65,7 @@ def charger_checkpoint(model, ckpt):
     sauve = torch.load(chemin, map_location="cpu", weights_only=False)
     _charger_etat(model, sauve["etat"])
     return sauve
+# ## Ajout claude ## fin
 
 def probas(model, x):
     model.eval()
@@ -113,16 +118,18 @@ def augmenter_torch(x):
     flip = torch.rand(N, device=x.device) < 0.5
     return torch.where(flip[:, None, None, None], x.flip(3), x)
 
+# ## Ajout claude ## début : evaluer_torch : accumulation sur le GPU, un seul .item() (pas un par batch)
 def evaluer_torch(model, x, y, batch_size=128):
     model.eval()
     critere = nn.CrossEntropyLoss(reduction='sum')
-    total_loss, correct = 0., 0
+    total_loss, correct = torch.zeros((), device=x.device), torch.zeros((), device=x.device)
     with torch.no_grad():
         for i in range(0, len(x), batch_size):
             yhat = model(x[i:i+batch_size])
-            total_loss += critere(yhat, y[i:i+batch_size]).item()
-            correct += (yhat.argmax(dim=1) == y[i:i+batch_size]).sum().item()
-    return total_loss / len(x), correct / len(x)   # loss, accuracy
+            total_loss += critere(yhat, y[i:i+batch_size])
+            correct += (yhat.argmax(dim=1) == y[i:i+batch_size]).sum()
+    return total_loss.item() / len(x), correct.item() / len(x)   # loss, accuracy
+# ## Ajout claude ## fin
 
 def predire_torch(model, x, batch_size=128):
     model.eval()
@@ -130,11 +137,19 @@ def predire_torch(model, x, batch_size=128):
         return torch.cat([model(x[i:i+batch_size]).argmax(dim=1) for i in range(0, len(x), batch_size)])
 
 def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, patience=8, eps=1e-4,
-              momentum=0.0, lr_decay=1.0, augment=False, freeze="aucun"):
+              momentum=0.0, lr_decay=1.0, augment=False, freeze="aucun",
+              amp=True, channels_last=True, **_):    # ## Ajout claude ## amp, channels_last ; **_ ignore les hyperparamètres de construction du modèle (dropout, n_head ...), loggués par mlflow_load
+
     optimiseur = torch.optim.SGD(model.parameters(), lr=lr, momentum=momentum)
     scheduler = torch.optim.lr_scheduler.ExponentialLR(optimiseur, gamma=lr_decay)   # lr de l'epoch e = lr * lr_decay**e
     critere = nn.CrossEntropyLoss()
     perf_fit, min_loss, best_state, wait = [], float("inf"), None, 0
+
+    # ## Ajout claude ## début : bf16 (autocast, sans GradScaler) et channels_last : uniquement sur GPU
+    amp = amp and x.is_cuda
+    if channels_last and x.is_cuda:
+        model.to(memory_format=torch.channels_last)
+    # ## Ajout claude ## fin
 
     barre_epoch = tqdm(range(EPOCH), desc="Epochs")
     for epoch in barre_epoch:
@@ -153,8 +168,13 @@ def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, pati
 
             if augment:
                 xb = augmenter_torch(xb)
-            yhat = model(xb)
-            loss = critere(yhat, yb)
+            # ## Ajout claude ## début : forward en bf16 ; loss et poids restent en float32
+            if channels_last and xb.is_cuda:
+                xb = xb.contiguous(memory_format=torch.channels_last)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
+                yhat = model(xb)
+                loss = critere(yhat, yb)
+            # ## Ajout claude ## fin
             optimiseur.zero_grad()
             loss.backward()
             optimiseur.step()
@@ -189,19 +209,22 @@ def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, pati
     print(f"Stop apres {len(perf_fit)} epochs : val_loss={min_loss:.4f}")
     return perf_fit
 
-def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes_data, strategie="", impl="", fit=fit_torch, evaluer=evaluer_torch, probabilites=probas_torch, archi=None, cellule=None, ckpt=None, ckpt_extra=None, **params):  # ### MODIFIER CLAUDE ### ajout de ckpt et ckpt_extra
+# ## Ajout claude ## début : ajout de ckpt et ckpt_extra dans la signature
+def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes_data, strategie="", impl="", fit=fit_torch, evaluer=evaluer_torch, probabilites=probas_torch, archi=None, cellule=None, ckpt=None, ckpt_extra=None, **params):
+    # ## Ajout claude ## fin
     print(f"=== {name} ===")
     torch.manual_seed(42)
     n_params = sum(p.numel() for p in model.parameters())
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Paramètres : {n_params:,} (entraînables : {n_train:,})")
 
-    # ### MODIFIER CLAUDE ### checkpoint existant : on recharge, pas d'entraînement ni de nouveau run
+    # ## Ajout claude ## début : checkpoint existant -> on recharge, pas d'entraînement ni de nouveau run
     if ckpt is not None:
         sauve = charger_checkpoint(model, ckpt)
         if sauve is not None:
             print(f"Checkpoint '{ckpt}' rechargé : pas d'entraînement")
             return sauve["perf_fit"], sauve["temps"]
+    # ## Ajout claude ## fin
 
     defauts_torch = {k: v.default for k, v in inspect.signature(fit).parameters.items()
                  if v.default is not inspect.Parameter.empty}
@@ -259,7 +282,7 @@ def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes
         # --- Artefacts : matrice de confusion et stats par classe
         log_confusion_probas(proba, y_np, classes_data)
 
-        # ### MODIFIER CLAUDE ### checkpoint : meilleurs poids (déjà restaurés par fit) + perf + infos utiles (ex. mean/std de normalisation)
+        # ## Ajout claude ## début : checkpoint = meilleurs poids (déjà restaurés par fit) + perf + infos utiles (ex. mean/std de normalisation)
         if ckpt is not None:
             CKPT_DIR.mkdir(parents=True, exist_ok=True)
             chemin = CKPT_DIR / f"{ckpt}.pt"
@@ -267,6 +290,7 @@ def mlflow_load(model, name, X_train_ml, y_train_ml, X_val_ml, y_val_ml, classes
                         **(ckpt_extra or {})}, chemin)
             mlflow.set_tag("ckpt", ckpt)
             mlflow.log_artifact(str(chemin))
+        # ## Ajout claude ## fin
     
     return perf_fit, temps
 

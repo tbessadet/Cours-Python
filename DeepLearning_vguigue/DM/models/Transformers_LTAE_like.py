@@ -71,12 +71,14 @@ class LTAE(nn.Module):
         return (out, attn) if return_attn else out
 
 class SpectralLTAE(nn.Module):
-    def __init__(self, encoder="band", n=128, n_classes=10, dropout=0.3):
+    # ## Ajout claude ## début : n_head et d_k paramétrables
+    def __init__(self, encoder="band", n=128, n_classes=10, dropout=0.3, n_head=16, d_k=8):
+    # ## Ajout claude ## fin
         super().__init__()
         E = {"band": BandEncoder, "canal": CanalEncoder}
         encoder = E[encoder]
         self.enc = encoder(n)
-        self.ltae = LTAE(n)
+        self.ltae = LTAE(n, n_head, d_k)  # ## Ajout claude ## LTAE(n) -> LTAE(n, n_head, d_k)
         self.head = nn.Sequential(
             nn.Linear(n, 128), nn.BatchNorm1d(128), nn.ReLU(),
             nn.Dropout(dropout), nn.Linear(128, n_classes))
@@ -88,4 +90,4 @@ class SpectralLTAE(nn.Module):
         if return_attn:
             z, attn = self.ltae(f, pos, return_attn=True)
             return self.head(z), attn
-        return self.head(self.ltae(f, pos))
+        return self.head(self.ltae(f, pos))
