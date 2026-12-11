@@ -138,7 +138,7 @@ def predire_torch(model, x, batch_size=128):
 
 def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, patience=8, eps=1e-4,
               momentum=0.0, lr_decay=1.0, augment=False, freeze="aucun",
-              amp=True, channels_last=True, **_):    # ## Ajout claude ## amp, channels_last ; **_ ignore les hyperparamètres de construction du modèle (dropout, n_head ...), loggués par mlflow_load
+              amp=True, channels_last=True, snapshots=None, **_):    # ## Ajout claude ## amp, channels_last ; **_ ignore les hyperparamètres de construction du modèle (dropout, n_head ...), loggués par mlflow_load
 
     optimiseur = torch.optim.SGD(model.parameters(), lr=lr, momentum=momentum)
     scheduler = torch.optim.lr_scheduler.ExponentialLR(optimiseur, gamma=lr_decay)   # lr de l'epoch e = lr * lr_decay**e
@@ -200,9 +200,11 @@ def fit_torch(model, x, y, x_val, y_val, EPOCH=60, lr=0.05, batch_size=128, pati
             best_state = copy.deepcopy(model.state_dict())
         else:
             wait += 1
-            if wait >= patience:
-                tqdm.write(f"Early stop at epoch {epoch + 1}")
-                break
+        if snapshots is not None and (epoch + 1) in snapshots:       # ## Ajout ## état à la fin de cette epoch
+            snapshots[epoch + 1] = copy.deepcopy(best_state)
+        if wait >= patience:
+            tqdm.write(f"Early stop at epoch {epoch + 1}")
+            break
 
     model.load_state_dict(best_state)
     model.eval()

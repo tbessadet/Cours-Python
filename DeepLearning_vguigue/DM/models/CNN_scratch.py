@@ -228,7 +228,7 @@ class Modele:
         flip = torch.rand(N, device=x.device) < 0.5
         return torch.where(flip[:, None, None, None], x.flip(3), x)
 
-    def fit(self, x, y, x_val, y_val):
+    def fit(self, x, y, x_val, y_val, snapshots=None):
         self.perf_fit = []
         self.min_loss = float("inf")
         self.best_params = None
@@ -284,9 +284,11 @@ class Modele:
                 self.best_params = [param.detach().clone() for param in self.parameters()]
             else:
                 wait += 1
-                if wait >= self.patience:
-                    tqdm.write(f"Early stop at epoch {epoch + 1}")
-                    break
+            if snapshots is not None and (epoch + 1) in snapshots:       # ## Ajout ## meilleurs poids à la fin de cette epoch
+                snapshots[epoch + 1] = self.best_params
+            if wait >= self.patience:
+                tqdm.write(f"Early stop at epoch {epoch + 1}")
+                break
 
         if self.best_params is None:
             raise RuntimeError("Aucune amélioration de la val_loss (divergence ? lr trop grand ?)")
@@ -414,8 +416,8 @@ def CNN_scratch(input_shape=(3, 64, 64), EPOCH=60, lr=0.1, batch_size=128, patie
     classifier = [Flatten(), Dense(n_out=128), r, Dense(n_out=10)]              # 4096 -> 128 -> 10
     return Modele(features, classifier, input_shape=input_shape, EPOCH=EPOCH, lr=lr, batch_size=batch_size, patience=patience, eps=eps, **kwargs)
 
-def fit_scratch(model, x, y, x_val, y_val, **_):      # **_ : ignore les hyperparamètres (déjà dans le modèle)
-    model.fit(x, y, x_val, y_val)
+def fit_scratch(model, x, y, x_val, y_val, snapshots=None, **_):      # **_ : ignore les hyperparamètres (déjà dans le modèle)
+    model.fit(x, y, x_val, y_val, snapshots=snapshots)
     for epoch, (tl, ta, vl, va) in enumerate(model.perf_fit):    # fit maison ne loggue pas par epoch
         mlflow.log_metrics({"train_loss": float(tl), "train_acc": float(ta),
                             "val_loss": float(vl), "val_acc": float(va)}, step=epoch)
