@@ -22,9 +22,12 @@ __pycache__/
 **/aclImdb.zip
 **/glove.zip
 DeepLearning_vguigue/DM/data/eurosat/
+/DeepLearning_vguigue/5-Transformer/notebooks/data
 
 # Garder les artefacts MLflow du DM (ignores par defaut par le gitignore global)
 !DeepLearning_vguigue/DM/mlruns/
 /DeepLearning_vguigue/DM/data/eurosat_ms_uint16.npy
 /DeepLearning_vguigue/DM/data/eurosat_ms/
 /DeepLearning_vguigue/DM/data/EuroSAT_MS.zip
+/cours_thesar/Romain_Thoreau/dl4ia_iodaa_subset_imagenet.zip
+/cours_thesar/Romain_Thoreau/dl4ia_iodaa_subset_imagenet
